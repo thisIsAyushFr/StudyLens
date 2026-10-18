@@ -388,6 +388,26 @@ ChromaDB
 
 ---
 
+## GET `/documents`
+
+Lists uploaded documents, oldest first. The frontend uses this to fill the document selector when the page loads.
+
+### Response
+
+```json
+{
+    "documents": [
+        {
+            "doc_id": "3f2b8c1e9a4d4e6f8b7c2a1d0e9f8a7b",
+            "display_name": "example.pdf",
+            "uploaded_at": 1792310400.5
+        }
+    ]
+}
+```
+
+---
+
 ## POST `/ask`
 
 Answers a question using the selected document.
@@ -461,6 +481,8 @@ Generates a multiple-choice quiz from a selected document.
     ]
 }
 ```
+
+The quiz is requested from Gemini in JSON mode. Markdown code fences around the JSON are stripped before parsing. If the response still isn't valid JSON, the endpoint returns `502` with a message asking you to try again.
 
 ---
 

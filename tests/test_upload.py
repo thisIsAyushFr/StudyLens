@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import uuid
@@ -57,10 +58,13 @@ def multipart(filename, data, content_type="application/pdf"):
 class FakeLLM:
     def __init__(self):
         self.prompts = []
+        self.json_requests = []
+        self.text = "fake answer"
 
-    def generate_content(self, prompt):
+    def generate_content(self, prompt, json_output=False):
         self.prompts.append(prompt)
-        return SimpleNamespace(text="fake answer")
+        self.json_requests.append(json_output)
+        return SimpleNamespace(text=self.text)
 
 
 @pytest.fixture
@@ -221,3 +225,65 @@ def test_upload_then_ask_returns_uuid_source_links(client, uploads, llm):
         assert metadata["stored_name"] == f"{doc['doc_id']}.pdf"
         assert metadata["page"] == 1
         assert (uploads / metadata["stored_name"]).is_file()
+
+
+def test_documents_lists_uploads_oldest_first(client):
+    assert client.get("/documents").json() == {"documents": []}
+
+    first = client.post("/upload", **multipart("first.pdf", make_pdf("First notes."))).json()
+    client.post("/upload", **multipart("rejected.txt", b"not a pdf", "text/plain"))
+    second = client.post("/upload", **multipart("second.pdf", make_pdf("Second notes."))).json()
+
+    documents = client.get("/documents").json()["documents"]
+
+    assert [(d["doc_id"], d["display_name"]) for d in documents] == [
+        (first["doc_id"], "first.pdf"),
+        (second["doc_id"], "second.pdf"),
+    ]
+
+
+QUIZ = {
+    "questions": [
+        {
+            "question": "What is the powerhouse of the cell?",
+            "options": ["Mitochondria", "Nucleus", "Ribosome", "Golgi"],
+            "correct_answer": "Mitochondria",
+            "explanation": "Stated in the notes.",
+            "page": 1,
+        }
+    ]
+}
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        lambda s: s,
+        lambda s: f"```json\n{s}\n```",
+        lambda s: f"```\n{s}\n```",
+    ],
+    ids=["plain", "json-fence", "bare-fence"],
+)
+def test_quiz_parses_plain_and_fenced_json(client, llm, wrap):
+    doc = client.post(
+        "/upload", **multipart("bio.pdf", make_pdf("Mitochondria are the powerhouse of the cell."))
+    ).json()
+    llm.text = wrap(json.dumps(QUIZ))
+
+    response = client.post("/quiz", json={"document": doc["doc_id"]})
+
+    assert response.status_code == 200
+    assert response.json() == QUIZ
+    assert llm.json_requests[-1] is True
+
+
+def test_quiz_invalid_json_returns_502(client, llm):
+    doc = client.post(
+        "/upload", **multipart("bio.pdf", make_pdf("Mitochondria are the powerhouse of the cell."))
+    ).json()
+    llm.text = "Sorry, I can't make a quiz from this."
+
+    response = client.post("/quiz", json={"document": doc["doc_id"]})
+
+    assert response.status_code == 502
+    assert "quiz could not be generated" in response.json()["detail"]

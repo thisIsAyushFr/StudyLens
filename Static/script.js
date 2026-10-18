@@ -557,6 +557,66 @@ chatBox.addEventListener("click", event => {
 });
 
 
+// Add document to selector
+function addDocumentOption(doc) {
+    const exists =
+        [...documentSelect.options].some(
+            option => option.value === doc.doc_id
+        );
+
+    if (exists) return;
+
+    const option =
+        document.createElement("option");
+
+    option.value =
+        doc.doc_id;
+
+    option.textContent =
+        doc.display_name;
+
+    documentSelect.appendChild(
+        option
+    );
+
+
+    // Remove placeholder
+    const placeholder =
+        documentSelect.querySelector(
+            'option[value=""]'
+        );
+
+    if (placeholder) {
+        placeholder.remove();
+    }
+
+
+    // Select first document
+    if (!documentSelect.value) {
+        documentSelect.selectedIndex = 0;
+    }
+}
+
+
+// Load previously uploaded documents
+async function loadDocuments() {
+    try {
+        const response =
+            await fetch("/documents");
+
+        if (!response.ok) return;
+
+        const data =
+            await response.json();
+
+        data.documents.forEach(addDocumentOption);
+
+    } catch (error) {
+        console.error(error);
+    }
+}
+
+
 // Upload files
 uploadBtn.addEventListener("click", async () => {
 
@@ -602,36 +662,7 @@ uploadBtn.addEventListener("click", async () => {
             }
 
 
-            // Add document to selector
-            const option =
-                document.createElement("option");
-
-            option.value =
-                data.doc_id;
-
-            option.textContent =
-                data.display_name;
-
-            documentSelect.appendChild(
-                option
-            );
-        }
-
-
-        // Remove placeholder
-        const placeholder =
-            documentSelect.querySelector(
-                'option[value=""]'
-            );
-
-        if (placeholder) {
-            placeholder.remove();
-        }
-
-
-        // Select first uploaded document
-        if (!documentSelect.value) {
-            documentSelect.selectedIndex = 0;
+            addDocumentOption(data);
         }
 
 
@@ -699,3 +730,6 @@ chatBox.addEventListener(
             distanceFromBottom < 150;
     }
 );
+
+
+loadDocuments();

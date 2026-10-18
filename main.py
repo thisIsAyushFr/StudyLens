@@ -1,4 +1,6 @@
 import os
+import re
+import time
 from dotenv import load_dotenv
 import uuid
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
@@ -7,7 +9,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 import chromadb
 from pypdf import PdfReader
-import google.generativeai as genai
+from google import genai
+from google.genai import types
 import json
 
 app = FastAPI()
@@ -64,10 +67,28 @@ db_collection=vector_db.get_or_create_collection(name="studylens_notes")
 
 #2. Init LLM
 load_dotenv()
-genai.configure(
-    api_key=os.getenv("GEMINI_API_KEY")
-)
-llm=genai.GenerativeModel("gemini-3.1-flash-lite")
+
+class GeminiModel:
+    #client is created on first use so the app starts without an API key
+    def __init__(self,model:str):
+        self.model=model
+        self.client=None
+
+    def generate_content(self,prompt:str,json_output:bool=False):
+        if self.client is None:
+            self.client=genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+        config=types.GenerateContentConfig(response_mime_type="application/json") if json_output else None
+        return self.client.models.generate_content(model=self.model,contents=prompt,config=config)
+
+llm=GeminiModel("gemini-3.1-flash-lite")
+
+#strip the markdown code fences Gemini sometimes wraps JSON in
+def parse_json_response(text:str):
+    cleaned=text.strip()
+    fenced=re.match(r"^```(?:json)?\s*(.*?)\s*```$",cleaned,re.DOTALL)
+    if fenced:
+        cleaned=fenced.group(1)
+    return json.loads(cleaned)
 
 #2a Init conversation history
 chat_history=[]
@@ -132,6 +153,7 @@ async def upload_file(file:UploadFile=File(...)):
 #6. Trying to store page no with chunks
         chunks=[]
         metadatas=[]
+        uploaded_at=time.time()
         try:
             reader=PdfReader(file_path)
             for page_number,page in enumerate(reader.pages,start=1):
@@ -144,6 +166,7 @@ async def upload_file(file:UploadFile=File(...)):
                         "source":display_name,
                         "stored_name":stored_name,
                         "doc_id":doc_id,
+                        "uploaded_at":uploaded_at,
                         "page":page_number
                     })
         except Exception:
@@ -164,6 +187,21 @@ async def upload_file(file:UploadFile=File(...)):
     )
     
     return {"doc_id":doc_id,"display_name":display_name,"chunks":len(chunks)}
+
+# List uploaded documents, oldest first
+@app.get("/documents")
+def list_documents():
+    results=db_collection.get(include=["metadatas"])
+    documents={}
+    for meta in results["metadatas"]:
+        doc_id=meta.get("doc_id")
+        if doc_id and doc_id not in documents:
+            documents[doc_id]={
+                "doc_id":doc_id,
+                "display_name":meta.get("source",""),
+                "uploaded_at":meta.get("uploaded_at",0)
+            }
+    return {"documents":sorted(documents.values(),key=lambda doc:doc["uploaded_at"])}
 #9. def query req
 class QueryRequest(BaseModel):
     query:str
@@ -438,10 +476,16 @@ async def generate_quiz(request: QuizRequest):
     """
 
     # Generate quiz
-    response = llm.generate_content(prompt)
-    
-    
+    response = llm.generate_content(prompt, json_output=True)
+
+
     # Parse quiz JSON
-    quiz_data = json.loads(response.text)
+    try:
+        quiz_data = parse_json_response(response.text or "")
+    except json.JSONDecodeError:
+        raise HTTPException(
+            status_code=502,
+            detail="The quiz could not be generated. Please try again."
+        )
 
     return quiz_data
