@@ -15,6 +15,7 @@ let currentQuiz = null;
 let quizScore = 0;
 let answeredQuestions = 0;
 let incorrectQuestions = [];
+let quizDocumentId = null;
 
 
 // Spring engine
@@ -131,13 +132,14 @@ function renderSources(sources) {
                 const page =
                     s.metadata?.page || "?";
 
-                const encodedFilename =
-                    encodeURIComponent(filename);
+                const storedName =
+                    s.metadata?.stored_name ||
+                    `${s.metadata?.doc_id}.pdf`;
 
                 return `
                     <a
                         class="source-card"
-                        href="/uploads/${encodedFilename}#page=${page}"
+                        href="/uploads/${encodeURIComponent(storedName)}#page=${encodeURIComponent(page)}"
                         target="_blank"
                         rel="noopener noreferrer"
                         style="display:block; text-decoration:none; color:inherit;"
@@ -253,6 +255,8 @@ async function generateQuiz() {
     showTyping();
 
     try {
+        quizDocumentId = documentName;
+
         const response = await fetch("/quiz", {
             method: "POST",
             headers: {
@@ -446,8 +450,8 @@ function handleQuizAnswer(button) {
             <a
                 class="quiz-source"
                 href="/uploads/${encodeURIComponent(
-                    documentSelect.value
-                )}#page=${question.page}"
+                    `${quizDocumentId}.pdf`
+                )}#page=${encodeURIComponent(question.page)}"
                 target="_blank"
                 rel="noopener noreferrer"
             >
@@ -603,10 +607,10 @@ uploadBtn.addEventListener("click", async () => {
                 document.createElement("option");
 
             option.value =
-                file.name;
+                data.doc_id;
 
             option.textContent =
-                file.name;
+                data.display_name;
 
             documentSelect.appendChild(
                 option
@@ -639,7 +643,7 @@ uploadBtn.addEventListener("click", async () => {
     } catch (error) {
 
         uploadStatus.textContent =
-            "Upload failed.";
+            `Upload failed: ${error.message}`;
 
         console.error(error);
     }

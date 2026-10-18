@@ -1,8 +1,9 @@
 import os
 from dotenv import load_dotenv
 import uuid
-from fastapi import FastAPI, UploadFile, File, Form
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 import chromadb
 from pypdf import PdfReader
@@ -13,6 +14,42 @@ app = FastAPI()
 #create a pdf upload directory
 updir="static/uploads"
 os.makedirs(updir,exist_ok=True)
+
+# Upload limits
+MAX_UPLOAD_BYTES=20*1024*1024
+MAX_DISPLAY_NAME=255
+READ_CHUNK=1024*1024
+MULTIPART_OVERHEAD=64*1024
+
+#reject oversized /upload bodies before they are spooled to disk
+class UploadSizeLimit:
+    def __init__(self,app):
+        self.app=app
+
+    async def __call__(self,scope,receive,send):
+        if scope["type"]!="http" or scope["path"]!="/upload":
+            return await self.app(scope,receive,send)
+
+        limit=MAX_UPLOAD_BYTES+MULTIPART_OVERHEAD
+        detail="Request body too large"
+        length=dict(scope["headers"]).get(b"content-length",b"")
+        if length.isdigit() and int(length)>limit:
+            return await JSONResponse({"detail":detail},status_code=413)(scope,receive,send)
+
+    #chunked bodies have no Content-Length: count bytes as they arrive
+        received=0
+        async def limited_receive():
+            nonlocal received
+            message=await receive()
+            if message["type"]=="http.request":
+                received+=len(message.get("body",b""))
+                if received>limit:
+                    raise HTTPException(status_code=413,detail=detail)
+            return message
+
+        await self.app(scope,limited_receive,send)
+
+app.add_middleware(UploadSizeLimit)
 
 # Serve uploaded PDFs
 app.mount(
@@ -62,25 +99,61 @@ def chunk_text(text:str,chunk_size:int=1000):
 @app.post("/upload")
 async def upload_file(file:UploadFile=File(...)):
 
-#save pdf    
-    file_path=os.path.join(updir,file.filename)
-    with open(file_path,"wb") as buffer:
-        buffer.write(await file.read())
+#client filename is display-only, never a filesystem path
+    display_name=os.path.basename((file.filename or "").replace("\\","/")).strip()
+    if not display_name.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400,detail="Only PDF files are allowed")
+    if len(display_name)>MAX_DISPLAY_NAME:
+        display_name=display_name[:MAX_DISPLAY_NAME-4]+display_name[-4:]
+
+    doc_id=uuid.uuid4().hex
+    stored_name=f"{doc_id}.pdf"
+    file_path=os.path.join(updir,stored_name)
+    if not os.path.realpath(file_path).startswith(os.path.realpath(updir)+os.sep):
+        raise HTTPException(status_code=400,detail="Invalid upload path")
+
+#check PDF magic bytes before writing anything
+    header=await file.read(5)
+    if header!=b"%PDF-":
+        raise HTTPException(status_code=400,detail="File is not a valid PDF")
+
+#save pdf in chunks, enforcing the size limit
+    created=False
+    try:
+        size=len(header)
+        with open(file_path,"xb") as buffer:
+            created=True
+            buffer.write(header)
+            while data:=await file.read(READ_CHUNK):
+                size+=len(data)
+                if size>MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413,detail=f"File exceeds {MAX_UPLOAD_BYTES//(1024*1024)} MB limit")
+                buffer.write(data)
 #6. Trying to store page no with chunks
-    reader=PdfReader(file_path)
-    chunks=[]
-    metadatas=[]
-    
-    for page_number,page in enumerate(reader.pages,start=1):
-        text=page.extract_text()or""
-        page_chunks=chunk_text(text)
-        
-        for chunk in page_chunks:
-            chunks.append(chunk)
-            metadatas.append({
-                "source":file.filename,
-                "page":page_number
-            })
+        chunks=[]
+        metadatas=[]
+        try:
+            reader=PdfReader(file_path)
+            for page_number,page in enumerate(reader.pages,start=1):
+                text=page.extract_text()or""
+                page_chunks=chunk_text(text)
+
+                for chunk in page_chunks:
+                    chunks.append(chunk)
+                    metadatas.append({
+                        "source":display_name,
+                        "stored_name":stored_name,
+                        "doc_id":doc_id,
+                        "page":page_number
+                    })
+        except Exception:
+            raise HTTPException(status_code=400,detail="Could not parse PDF")
+        if not chunks:
+            raise HTTPException(status_code=400,detail="No extractable text found in PDF")
+    except Exception:
+        if created and os.path.exists(file_path):
+            os.remove(file_path)
+        raise
 #7. Put info in chromaDB
     ids=[str(uuid.uuid4()) for _ in chunks]        
 #8. Store chunks in db
@@ -90,7 +163,7 @@ async def upload_file(file:UploadFile=File(...)):
         ids=ids
     )
     
-    return {"message":f"Processed {file.filename} into {len(chunks)} chunks"}
+    return {"doc_id":doc_id,"display_name":display_name,"chunks":len(chunks)}
 #9. def query req
 class QueryRequest(BaseModel):
     query:str
@@ -107,7 +180,7 @@ async def ask_question(request:QueryRequest):
     results=db_collection.query(
         query_texts=[request.query],
         n_results=5,
-        where={"source":request.document},
+        where={"doc_id":request.document},
         include=["documents","metadatas","distances"]
     )
     #retrieve distances and data
@@ -116,7 +189,7 @@ async def ask_question(request:QueryRequest):
     retrieved_metadata=results["metadatas"][0]
     
     #Set a threshold of 1.4 to check if data is in the uploaded pdf
-    if distances[0]>1.4:
+    if not distances or distances[0]>1.4:
         return{
             "answer":"I couldn't find enough information in the uploaded documents to answer this question.",
             "sources":[]
@@ -311,7 +384,7 @@ async def generate_quiz(request: QuizRequest):
     results = db_collection.query(
         query_texts=["important concepts, definitions, key facts and main ideas"],
         n_results=10,
-        where={"source": request.document},
+        where={"doc_id": request.document},
         include=["documents", "metadatas"]
     )
 
