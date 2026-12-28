@@ -229,7 +229,7 @@ Runtime directories such as ChromaDB data and uploaded PDFs should not be commit
 ## 1. Clone the Repository
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/StudyLens.git
+git clone https://github.com/thisIsAyushFr/StudyLens.git
 ```
 
 Move into the project directory:
@@ -523,7 +523,7 @@ Retrieval distances
 Generated answer
 ```
 
-The `/evaluation` endpoint calculates basic retrieval statistics.
+The `/evaluation` endpoint calculates basic retrieval statistics. These describe retrieval behavior, not measured answer accuracy. A threshold pass does not prove that an answer is correct or that a citation supports it; those need a separate labeled evaluation set and quality checks.
 
 ## Current Metrics
 
